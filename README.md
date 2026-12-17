@@ -448,6 +448,7 @@ live under `~/.pi/models`.
 		"language": "zh",
 		"localModel": "parakeet-v3",
 		"scope": "global",
+		"transcriptEventText": false,
 		"onboarding": { "completed": true, "schemaVersion": 6 }
 	}
 }
@@ -473,6 +474,27 @@ The recording budget and the preview's 60 s segment cap are separate limits: the
 recognition segment early, it does not stop the recording. The preview model lives in
 `~/.pi/models/streaming-paraformer-bilingual-zh-en/` and appears in the Downloaded tab like any
 other download, marked `preview only`; pressing Enter does not activate it.
+
+### Transcript event
+
+`voice.transcriptEventText` is an optional `settings.json`-only switch (no settings-panel row
+and no command) that controls whether the `voicekit:transcript` event carries the transcript
+text. It defaults to `false`, so events are metadata-only unless you explicitly opt in.
+
+It uses a dedicated resolution rule, not the project-wins rule used by the switches below:
+
+- Only a raw global `true` authorizes text. A project value cannot enable it when the global
+  value is absent, `false`, or non-boolean.
+- An explicit raw project `false` disables text even when the global value is `true`.
+- Any non-boolean value is ignored.
+
+Even when enabled, `fallback` (partial-write) deliveries still omit `text`.
+
+Extension saves neither add nor overwrite this member: if the target settings file already
+has `voice.transcriptEventText`, its raw on-disk value is preserved; if the member is absent,
+saves leave it absent. Edit it by hand in `settings.json`. Manual changes take effect on
+`/reload` or the next session — `session_start` is the only config load point — not
+mid-session.
 
 ### Punctuation
 
@@ -522,6 +544,61 @@ dictation with the character count, marks before and after, the gate, the reason
 did not run, and the elapsed time. The removed `postProcess*` keys from older releases
 are ignored when loading — never migrated, and left in place when the settings file is
 saved.
+
+---
+
+## For other extensions
+
+pi-voicekit publishes one event on Pi's shared `pi.events` bus when a confirmed final
+dictation has been delivered to the editor. The channel is `voicekit:transcript` and the
+payload has this shape:
+
+```ts
+export const TRANSCRIPT_EVENT_CHANNEL = "voicekit:transcript";
+
+export interface TranscriptReadyEvent {
+	version: 1;
+	kind: "final";
+	mode: "paste" | "remainder" | "fallback";
+	written: number;
+	at: number;
+	text?: string;
+}
+```
+
+The event is emitted only for a confirmed **final** delivery, after the editor write returns,
+when the session has a UI and at least one source character was written. Cancelled, stale,
+empty, no-UI and zero-write deliveries publish nothing; `unconfirmed` preview fallback text is
+never published. Each qualifying delivery gets at most one publish attempt — this is a
+best-effort notification, not a delivery guarantee.
+
+| Field     | Meaning                                                                                                                                                                                                    |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version` | Payload schema version, currently `1`.                                                                                                                                                                     |
+| `kind`    | Always `"final"` in v1.                                                                                                                                                                                    |
+| `mode`    | How the sink delivered the text: `"paste"` (full insert), `"remainder"` (completed the remaining text), or `"fallback"` (partial editor write). `"no-ui"` is never published.                              |
+| `written` | Lower bound on delivered source characters, from the sink result; never an exact count or a retry offset.                                                                                                  |
+| `at`      | Epoch milliseconds when the event was built.                                                                                                                                                               |
+| `text`    | Omitted by default; present when global `voice.transcriptEventText` is on **and** `mode !== "fallback"`. `fallback` omits it; otherwise the exact cleaned, punctuated transcript passed to the editor.     |
+
+Consumer notes:
+
+- `pi.events` is a process-local, in-memory bus. There is no replay and no delivery guarantee
+  for late subscribers.
+- `pi.events.emit` starts subscriber handlers synchronously. A slow synchronous handler can
+  delay the notice, cleanup and playback tail of the dictation; return promptly and offload
+  slow work asynchronously.
+- The host catches errors thrown by subscriber handlers and logs them to `console.error`.
+  pi-voicekit's publisher isolates its own emit failures, but it cannot suppress those
+  host-side subscriber logs.
+- Treat `text`, when present, as private user content. Subscribers run with full process
+  permissions and can store or forward the payload.
+
+```ts
+pi.events.on("voicekit:transcript", (event) => {
+	// event is a TranscriptReadyEvent
+});
+```
 
 ---
 
@@ -583,6 +660,11 @@ repository. After a model is on disk, dictation and speech work with the network
   routing](#privacy) is the one exception above instead of something this
   extension can promise about.
 - `/voice history` keeps this session's transcripts in memory only.
+- `pi.events` is a shared in-process bus: every extension loaded in the Pi process can
+  subscribe to `voicekit:transcript`. The default payload is metadata only; the full
+  transcript text is included only when the global `voice.transcriptEventText` opt-in is on
+  and the delivery completed (`mode !== "fallback"`). A subscriber can store or forward
+  `text`, so enable the opt-in only when you trust every extension loaded in that process.
 - `PI_VOICE_DEBUG=1` appends diagnostics — including a 100-character transcript preview —
   to `$TMPDIR/pi-voice-debug.log`. It is off unless you set it.
 - No telemetry, analytics or crash reporting is transmitted: there is no crash reporter and no

@@ -408,6 +408,7 @@ extensions/voice/sherpa-onnx-node.d.ts      可选原生模块的类型声明
 		"language": "zh",
 		"localModel": "parakeet-v3",
 		"scope": "global",
+		"transcriptEventText": false,
 		"onboarding": { "completed": true, "schemaVersion": 6 }
 	}
 }
@@ -432,6 +433,25 @@ extensions/voice/sherpa-onnx-node.d.ts      可选原生模块的类型声明
 录音预算与预览的 60 秒分段上限是两个独立限制：分段上限只提前结束一个识别分段，不会停止录音。
 预览模型位于 `~/.pi/models/streaming-paraformer-bilingual-zh-en/`，会像其他下载一样出现在已下载
 标签页，并标记为 `preview only`；对它按回车不会激活。
+
+### 转录事件
+
+`voice.transcriptEventText` 是仅通过 `settings.json` 设置的可选开关（设置面板没有对应行，也没有
+命令），用于控制 `voicekit:transcript` 事件是否携带转录文本。默认值为 `false`，因此除非你显式
+开启，事件只包含元数据。
+
+它使用专门的解析规则，而不是下面几个开关的项目优先规则：
+
+- 只有原始全局值为 `true` 才授权携带文本。当全局值缺省、为 `false` 或非布尔值时，项目值无法开启它。
+- 即使全局值为 `true`，项目中显式的原始 `false` 也会关闭文本。
+- 任何非布尔值都会被忽略。
+
+即使开启，`fallback`（部分写入）投递仍会省略 `text`。
+
+扩展保存设置时既不会添加也不会覆盖该成员：如果目标设置文件中已经有 `voice.transcriptEventText`，
+其磁盘上的原始值会被保留；如果该成员不存在，保存后仍然不存在。请手动在 `settings.json` 中编辑。
+手动修改在 `/reload` 或下一次会话时生效 — `session_start` 是唯一的配置加载点 — 不会在会话中途
+生效。
 
 ### 标点
 
@@ -467,6 +487,54 @@ extensions/voice/sherpa-onnx-node.d.ts      可选原生模块的类型声明
 `voice-punctuation` 条目 — 不含转录文本 — 所以决策可查；在 `PI_VOICE_DEBUG` 下它还会为每次听写
 记录一行日志，包含字符数、前后的标点数、门限、未运行时的原因以及耗时。更早版本中已移除的
 `postProcess*` 键在加载时会被忽略 — 从不迁移，并在保存设置文件时原样保留。
+
+---
+
+## 对其他扩展
+
+一次已确认的最终听写写入编辑器后，pi-voicekit 会在 Pi 共享的 `pi.events` 总线上发布一个事件。
+通道为 `voicekit:transcript`，负载结构如下：
+
+```ts
+export const TRANSCRIPT_EVENT_CHANNEL = "voicekit:transcript";
+
+export interface TranscriptReadyEvent {
+	version: 1;
+	kind: "final";
+	mode: "paste" | "remainder" | "fallback";
+	written: number;
+	at: number;
+	text?: string;
+}
+```
+
+只有已确认的 **final** 投递才会触发事件：在编辑器写入返回之后，且会话有 UI、至少写入了一个
+源字符。取消、过期、空结果、无 UI 和零写入的投递不会发布任何事件；`unconfirmed` 的预览回退
+文本永远不会发布。每次符合条件的投递最多尝试发布一次 — 这是尽力而为的通知，不是送达保证。
+
+| 字段      | 含义                                                                                                                                                                                     |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `version` | 负载结构版本，当前为 `1`。                                                                                                                                                               |
+| `kind`    | v1 中固定为 `"final"`。                                                                                                                                                                  |
+| `mode`    | 写入器投递文本的方式：`"paste"`（完整插入）、`"remainder"`（补齐剩余文本）或 `"fallback"`（编辑器部分写入）。`"no-ui"` 永不发布。                                                        |
+| `written` | 已写入源字符数的下界，来自写入器结果；不是精确计数，也不是重试偏移量。                                                                                                                   |
+| `at`      | 构建事件时的 Unix 毫秒时间戳。                                                                                                                                                           |
+| `text`    | 默认省略。仅当全局 `voice.transcriptEventText` 显式开启 **且** `mode !== "fallback"` 时存在；`fallback` 投递始终省略它。存在时，它是传给编辑器的、经过清理和标点后的精确转录文本。       |
+
+使用方须知：
+
+- `pi.events` 是进程内、内存中的总线。没有重放，也不保证后来订阅者能收到历史事件。
+- `pi.events.emit` 会同步启动订阅者处理函数。缓慢的同步处理函数会延迟本次听写的通知、清理与
+  播放尾段；请尽快返回，并把耗时工作异步移出。
+- Pi 宿主会捕获订阅者处理函数抛出的错误，并通过 `console.error` 记录。pi-voicekit 的发布器
+  已隔离自身的 emit 错误，但无法抑制这些宿主侧的订阅者日志。
+- 若 `text` 存在，请将其视为私密的用户内容。订阅者拥有完整进程权限，可以存储或转发该负载。
+
+```ts
+pi.events.on("voicekit:transcript", (event) => {
+	// event 为 TranscriptReadyEvent
+});
+```
 
 ---
 
@@ -515,6 +583,10 @@ SSH 音频隧道、远程桌面会话），播放器就会把语音发到那里 
   是一个会继承你环境变量的独立进程 — 这正是[系统音频路由](#隐私)属于上面那条例外、而不
   是本扩展能替你做承诺的原因。
 - `/voice history` 仅在内存中保留本会话的转录。
+- `pi.events` 是共享的进程内总线：Pi 进程内已加载的每个扩展都可以订阅 `voicekit:transcript`。
+  默认负载只含元数据；只有当全局 `voice.transcriptEventText` 显式开启且投递完整完成
+  （`mode !== "fallback"`）时才会包含完整转录文本。订阅者可以存储或转发 `text`，因此请只在信任
+  该 Pi 进程内所有已加载扩展时开启这个选项。
 - `PI_VOICE_DEBUG=1` 会把诊断信息（包含最多 100 个字符的转录预览）追加到
   `$TMPDIR/pi-voice-debug.log`。除非你设置该变量，否则它是关闭的。
 - 不传输遥测、分析或崩溃上报数据：没有任何崩溃上报器，也没有远程日志。
