@@ -16,7 +16,7 @@ import type { createRecordingOwner } from "./preview-entrypoint.ts";
 import type { RecordingController, VoiceState } from "./recording-controller.ts";
 import type { RenderTicker } from "./ui-render-ticker.ts";
 import { classifyOutcome, deliverOutcome } from "./dictation-outcome.ts";
-import { insertTranscript } from "./editor-sink.ts";
+import { insertTranscript, type SinkResult } from "./editor-sink.ts";
 import { decideRecordingStartTimer } from "./hold-to-talk.ts";
 
 export type RecordingContext = {
@@ -56,6 +56,7 @@ export interface RecordingLifecycleDeps {
 	updateVoiceStatus(): void;
 	punctuateTranscript(text: string): string;
 	addToHistory(text: string, duration: number, mode: "hold"): void;
+	publishTranscript(text: string, result: SinkResult): void;
 	finishPreview(preview: PreviewSession): Promise<void>;
 	detectAudioCaptureTool(): { cmd: string; args: string[]; name: string } | null;
 	spawn(command: string, args: string[], options: SpawnOptions): ChildProcess;
@@ -87,6 +88,7 @@ export function createRecordingLifecycle(deps: RecordingLifecycleDeps) {
 		updateVoiceStatus,
 		punctuateTranscript,
 		addToHistory,
+		publishTranscript,
 		finishPreview,
 		detectAudioCaptureTool,
 		spawn,
@@ -193,6 +195,7 @@ export function createRecordingLifecycle(deps: RecordingLifecycleDeps) {
 									},
 									text
 								),
+							publishTranscript: (text, result) => publishTranscript(text, result),
 							notify: (message, level) => s.ctx?.ui.notify(message, level),
 						}
 					);

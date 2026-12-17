@@ -25,6 +25,7 @@ interface Deps {
 	punctuate: ReturnType<typeof mock>;
 	addToHistory: ReturnType<typeof mock>;
 	insert: ReturnType<typeof mock>;
+	publishTranscript: ReturnType<typeof mock>;
 	notify: ReturnType<typeof mock>;
 }
 
@@ -34,9 +35,19 @@ function createDeps(overrides: Partial<DeliveryDeps> = {}): Deps {
 	const punctuate = mock((text: string) => text);
 	const addToHistory = mock((_text: string) => {});
 	const insert = mock((text: string): SinkResult => ({ mode: "paste", written: text.length }));
+	const publishTranscript = mock((_text: string, _result: SinkResult) => {});
 	const notify = mock((_message: string, _level: "info" | "warning" | "error") => {});
-	const deps: DeliveryDeps = { hasUI: true, clean, punctuate, addToHistory, insert, notify, ...overrides };
-	return { deps, clean, punctuate, addToHistory, insert, notify };
+	const deps: DeliveryDeps = {
+		hasUI: true,
+		clean,
+		punctuate,
+		addToHistory,
+		insert,
+		publishTranscript,
+		notify,
+		...overrides,
+	};
+	return { deps, clean, punctuate, addToHistory, insert, publishTranscript, notify };
 }
 
 /** The single notice a delivery emitted, as `[message, level]`. */
@@ -188,12 +199,15 @@ describe("deliverOutcome — side effects", () => {
 				order.push(`insert:${text}`);
 				return { mode: "paste", written: text.length };
 			},
+			publishTranscript: () => {
+				order.push("publish");
+			},
 			notify: () => {
 				order.push("notify");
 			},
 		};
 		deliverOutcome({ kind: "final", text: "你好" }, null, deps);
-		expect(order).toEqual(["clean", "punctuate", "history:p:你好", "insert:p:你好", "notify"]);
+		expect(order).toEqual(["clean", "punctuate", "history:p:你好", "insert:p:你好", "publish", "notify"]);
 	});
 
 	test("history and the editor both receive the punctuated text, not the raw one", () => {
@@ -241,6 +255,61 @@ describe("deliverOutcome — side effects", () => {
 		deliverOutcome(fallback, null, spies.deps);
 		expect(spies.insert).toHaveBeenCalledWith("你好");
 		expect(spies.addToHistory).not.toHaveBeenCalled();
+	});
+});
+
+describe("deliverOutcome — transcript publishing", () => {
+	test("final with a UI and a write publishes the cleaned, punctuated text and result once", () => {
+		const { deps, publishTranscript } = createDeps({
+			clean: (text: string) => text.replace(/嗯/g, ""),
+			punctuate: (text: string) => `${text}。`,
+		});
+		deliverOutcome({ kind: "final", text: "嗯你好" }, null, deps);
+		expect(publishTranscript).toHaveBeenCalledTimes(1);
+		expect(publishTranscript).toHaveBeenCalledWith("你好。", { mode: "paste", written: 3 });
+	});
+
+	test("unconfirmed preview text is never published", () => {
+		const { deps, publishTranscript } = createDeps();
+		deliverOutcome({ kind: "unconfirmed", text: "预览" }, null, deps);
+		expect(publishTranscript).not.toHaveBeenCalled();
+	});
+
+	test("empty outcomes are never published", () => {
+		for (const reason of ["no-audio", "no-speech", "decode-failed"] as const) {
+			const { deps, publishTranscript } = createDeps();
+			deliverOutcome({ kind: "empty", reason }, null, deps);
+			expect(publishTranscript).not.toHaveBeenCalled();
+		}
+	});
+
+	test("without a UI final text is never published", () => {
+		const { deps, publishTranscript } = createDeps({ hasUI: false });
+		deliverOutcome({ kind: "final", text: "你好" }, null, deps);
+		expect(publishTranscript).not.toHaveBeenCalled();
+	});
+
+	test("the insert result is passed through: fallback publishes, zero writes do not", () => {
+		const fallback = createDeps({ insert: () => ({ mode: "fallback", written: 2 }) });
+		deliverOutcome({ kind: "final", text: "你好" }, null, fallback.deps);
+		expect(fallback.publishTranscript).toHaveBeenCalledTimes(1);
+		expect(fallback.publishTranscript).toHaveBeenCalledWith("你好", { mode: "fallback", written: 2 });
+
+		const zero = createDeps({ insert: () => ({ mode: "paste", written: 0 }) });
+		deliverOutcome({ kind: "final", text: "你好" }, null, zero.deps);
+		expect(zero.publishTranscript).not.toHaveBeenCalled();
+	});
+
+	test("a throwing publisher never skips history, insert or the notice", () => {
+		const throwing = mock((_text: string, _result: SinkResult) => {
+			throw new Error("bus exploded");
+		});
+		const { deps, addToHistory, insert, notify } = createDeps({ publishTranscript: throwing });
+		expect(() => deliverOutcome({ kind: "final", text: "你好" }, null, deps)).not.toThrow();
+		expect(throwing).toHaveBeenCalledTimes(1);
+		expect(addToHistory).toHaveBeenCalledTimes(1);
+		expect(insert).toHaveBeenCalledTimes(1);
+		expect(notify).toHaveBeenCalledTimes(1);
 	});
 });
 

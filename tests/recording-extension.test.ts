@@ -81,7 +81,8 @@ async function extensionHarness(
 	const notices: string[] = [],
 		writes: string[] = [],
 		sends: unknown[] = [],
-		widgetKeys: string[] = [];
+		widgetKeys: string[] = [],
+		published: Array<{ channel: string; data: unknown }> = [];
 	let buffer = "typed|suffix";
 	const handlers = new Map<string, (event: any, ctx: any) => Promise<void>>();
 	const commands = new Map<string, { handler: (args: string, ctx: any) => Promise<void> }>();
@@ -118,6 +119,10 @@ async function extensionHarness(
 		registerCommand: (name: string, command: any) => commands.set(name, command),
 		registerShortcut: (_key: string, shortcut: any) => shortcuts.push(shortcut),
 		sendUserMessage: (...args: unknown[]) => sends.push(args),
+		events: {
+			emit: (channel: string, data: unknown) => published.push({ channel, data }),
+			on: () => () => {},
+		},
 	} as unknown as ExtensionAPI);
 	const shutdown = () => handlers.get("session_shutdown")!({}, ctx);
 	const dispose = async () => {
@@ -149,6 +154,7 @@ async function extensionHarness(
 		writes,
 		sends,
 		widgetKeys,
+		published,
 		captures,
 		finalEntered,
 		shutdown,
@@ -359,6 +365,7 @@ for (const phase of ["capture", "finalizing"] as const) {
 			h.cancel();
 			h.finish();
 			await stopping;
+			expect(h.published).toEqual([]);
 			expect(h.writes).toEqual([]);
 			expect(h.sends).toEqual([]);
 			h.notices.length = 0;
@@ -415,6 +422,7 @@ test("a second real start while finalizing cancels the first before capture repl
 		expect(h.captures).toHaveLength(2);
 		h.finish();
 		await stopping;
+		expect(h.published).toEqual([]);
 		expect(h.writes).toEqual([]);
 		expect(h.sends).toEqual([]);
 		h.notices.length = 0;
@@ -425,12 +433,37 @@ test("a second real start while finalizing cancels the first before capture repl
 		await h.run("stop");
 		expect(h.captures).toHaveLength(2);
 		expect(h.passes).toBe(2);
+		expect(h.published).toHaveLength(1);
+		expect(h.published[0]?.channel).toBe("voicekit:transcript");
+		expect(h.published[0]?.data).toMatchObject({ version: 1, kind: "final", mode: "paste", written: 5 });
 		expect(h.writes).toEqual(["final"]);
 		expect(h.sends).toEqual([]);
 	} finally {
 		await h.dispose();
 	}
 });
+
+for (const optIn of [false, true]) {
+	test(`final delivery publishes metadata${optIn ? " with opted-in text" : " without text"}`, async () => {
+		const h = await extensionHarness(false, {}, { transcriptEventText: optIn });
+		try {
+			await h.run("dictate");
+			h.feed();
+			const stopping = h.run("stop");
+			await h.finalEntered;
+			h.finish();
+			await stopping;
+			expect(h.published).toHaveLength(1);
+			const [{ channel, data }] = h.published;
+			expect(channel).toBe("voicekit:transcript");
+			expect(data).toMatchObject({ version: 1, kind: "final", mode: "paste", written: 5 });
+			if (optIn) expect((data as { text?: string }).text).toBe("final");
+			else expect("text" in (data as Record<string, unknown>)).toBe(false);
+		} finally {
+			await h.dispose();
+		}
+	});
+}
 
 // `peerDependencies` are `"*"`, so an older Pi can load this code. The startup probe is the only
 // thing that turns that into a sentence the user can act on.

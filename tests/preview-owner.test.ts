@@ -113,6 +113,7 @@ test("the session alone unmounts once and delivery preserves typing at the curso
 					},
 					text
 				),
+			publishTranscript: () => {},
 		}
 	);
 	await session.finish();

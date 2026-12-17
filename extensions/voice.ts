@@ -108,6 +108,7 @@ import { type PreviewSession } from "./voice/preview-session";
 import { createRecordingOwner, resolvePreviewModelDir } from "./voice/preview-entrypoint";
 import type { VoiceState } from "./voice/recording-controller";
 import { createRecordingLifecycle } from "./voice/recording-lifecycle";
+import { createTranscriptPublisher } from "./voice/transcript-event";
 import { createPreviewRetirement } from "./voice/preview-retirement";
 import { createRecordingController } from "./voice/recording-controller";
 import { createRecordingPresenter } from "./voice/recording-presenter";
@@ -1130,6 +1131,13 @@ export default function (pi: ExtensionAPI) {
 		}
 	}
 
+	const publishTranscript = createTranscriptPublisher({
+		emit: pi.events ? (channel, data) => pi.events.emit(channel, data) : undefined,
+		includeText: () => config.transcriptEventText === true,
+		now: () => Date.now(),
+		onFailure: (message) => voiceDebug(message),
+	});
+
 	const { startRecording, stopVoiceRecording } = createRecordingLifecycle({
 		state: {
 			get config() {
@@ -1228,6 +1236,7 @@ export default function (pi: ExtensionAPI) {
 		updateVoiceStatus,
 		punctuateTranscript,
 		addToHistory,
+		publishTranscript,
 		finishPreview,
 		detectAudioCaptureTool,
 		spawn,

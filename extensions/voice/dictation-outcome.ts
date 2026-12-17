@@ -101,6 +101,12 @@ export interface DeliveryDeps {
 	 * `paste` and `remainder` mean every character reached the buffer.
 	 */
 	insert(text: string): SinkResult;
+	/**
+	 * Notified with the cleaned, punctuated final text after an editor write.
+	 * Called only for `final` deliveries with a UI and `written > 0`; a throw
+	 * here is swallowed and must never skip the notice or cleanup.
+	 */
+	publishTranscript(text: string, result: SinkResult): void;
 	notify(message: string, level: NoticeLevel): void;
 }
 
@@ -235,7 +241,15 @@ export function deliverOutcome(outcome: DictationOutcome, degraded: string | nul
 	if (deps.hasUI) {
 		// History first: an editor verb that throws must not cost the recording its history entry.
 		deps.addToHistory(text);
-		sink = deps.insert(text);
+		const sinkResult = deps.insert(text);
+		sink = sinkResult;
+		if (sinkResult.mode !== "no-ui" && sinkResult.written > 0) {
+			try {
+				deps.publishTranscript(text, sinkResult);
+			} catch {
+				/* SAFETY: publishing must never skip the notice/cleanup; do not log error or payload */
+			}
+		}
 	}
 	const notice = deliveredNotice(false, reachOf(sink), degraded);
 	deps.notify(notice.message, notice.level);
