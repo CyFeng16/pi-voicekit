@@ -127,8 +127,8 @@ export interface LoadedVoiceConfig {
 export interface ConfigPathOptions {
 	agentDir?: string;
 	/**
-	 * Where the in-memory config came from, when the caller knows. `"default"` means no settings
-	 * file carried a `voice` block, so the object holds defaults — writing those over a file that
+	 * Where the operative config came from, when the caller knows. `"default"` means neither file
+	 * supplied dictation settings, so the object holds defaults — writing those over a file that
 	 * DOES carry a block replaces the user's configuration with defaults (measured 2026-09-28:
 	 * `backend`, `localModel` and `onboarding.completed` were wiped that way, which silently
 	 * stopped hold-to-talk from being wired on the next start). `saveConfig` refuses that write.
@@ -184,15 +184,21 @@ export const DEFAULT_CONFIG: VoiceConfig = {
 	},
 };
 
-function readJsonFile(filePath: string): Record<string, unknown> {
+/** Missing settings are empty; an unreadable file may hide a project veto. */
+function readVoiceSettings(filePath: string): { voice?: Record<string, unknown> } | undefined {
 	try {
-		if (!fs.existsSync(filePath)) return {};
-		return JSON.parse(fs.readFileSync(filePath, "utf8"));
+		const settings = JSON.parse(fs.readFileSync(filePath, "utf8"));
+		if (!settings || typeof settings !== "object" || Array.isArray(settings)) {
+			throw new Error("Expected a settings object");
+		}
+		const voice = settings[SETTINGS_KEY];
+		return voice && typeof voice === "object" ? { voice } : {};
 	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === "ENOENT") return {};
 		process.stderr.write(
 			`[pi-voicekit] Warning: failed to read ${filePath}: ${err instanceof Error ? err.message : err}\n`
 		);
-		return {};
+		return undefined;
 	}
 }
 
@@ -220,7 +226,7 @@ function normalizeOnboarding(input: any, fallbackCompleted: boolean): VoiceOnboa
  * Resolve one of the three switch fields (spec §4.4). A machine-wide `false` is
  * final and no project block can re-enable it; otherwise an explicit project value
  * wins, then the global value, then the default. A corrupt or unreadable global
- * settings file reads as `{}` (`readJsonFile`), so its value is absent here and the
+ * settings file supplies no global block, so its value is absent here and the
  * project value wins — a known limit of this helper, not a missing branch.
  */
 function resolveSwitch(projectValue: unknown, globalValue: unknown, fallback: boolean): boolean {
@@ -247,7 +253,6 @@ function migrateConfig(rawVoice: any, source: VoiceConfigSource, globalVoice?: u
 	const globalOnly = (key: string): unknown => (source === "project" ? globalRaw[key] : rawVoice[key]);
 	const asBoolean = (value: unknown, fallbackValue: boolean): boolean =>
 		typeof value === "boolean" ? value : fallbackValue;
-	const globalTranscriptEventText = globalOnly("transcriptEventText");
 
 	// Legacy files may carry the raw `backend`+`model` keys — they are not typed fields any more,
 	// but treating the pair as a completed setup keeps their owners out of the setup wizard.
@@ -279,7 +284,6 @@ function migrateConfig(rawVoice: any, source: VoiceConfigSource, globalVoice?: u
 			globalRaw.numeralNormalizationEnabled,
 			CLEANUP_ENABLED_DEFAULT
 		),
-		transcriptEventText: resolveTranscriptEventText(rawVoice.transcriptEventText, globalTranscriptEventText),
 		// Global-only: it describes this machine, not the repository, so a cloned
 		// project file cannot silence the one-time upgrade notice.
 		punctuationNoticeShown: asBoolean(globalOnly("punctuationNoticeShown"), false),
@@ -332,33 +336,24 @@ function migrateConfig(rawVoice: any, source: VoiceConfigSource, globalVoice?: u
 export function loadConfigWithSource(cwd: string, options: ConfigPathOptions = {}): LoadedVoiceConfig {
 	const globalSettingsPath = getGlobalSettingsPath(options);
 	const projectSettingsPath = getProjectSettingsPath(cwd);
-	const globalVoice = readJsonFile(globalSettingsPath)[SETTINGS_KEY];
-	const projectVoice = readJsonFile(projectSettingsPath)[SETTINGS_KEY];
+	const globalVoice = readVoiceSettings(globalSettingsPath)?.voice;
+	const projectSettings = readVoiceSettings(projectSettingsPath);
+	const projectVoice = projectSettings?.voice;
 
-	if (projectVoice && typeof projectVoice === "object") {
-		return {
-			config: migrateConfig(projectVoice, "project", globalVoice),
-			source: "project",
-			globalSettingsPath,
-			projectSettingsPath,
-		};
-	}
+	// A privacy-only block must not replace the user's model or redirect ordinary saves.
+	const privacyOnly =
+		projectVoice &&
+		Object.hasOwn(projectVoice, "transcriptEventText") &&
+		Object.keys(projectVoice).every((key) => key === "transcriptEventText" || key === "scope");
+	const source = projectVoice && !privacyOnly ? "project" : globalVoice ? "global" : "default";
+	const config =
+		source === "project" ? migrateConfig(projectVoice, source, globalVoice) : migrateConfig(globalVoice, source);
 
-	if (globalVoice && typeof globalVoice === "object") {
-		return {
-			config: migrateConfig(globalVoice, "global"),
-			source: "global",
-			globalSettingsPath,
-			projectSettingsPath,
-		};
-	}
-
-	return {
-		config: structuredClone(DEFAULT_CONFIG),
-		source: "default",
-		globalSettingsPath,
-		projectSettingsPath,
-	};
+	// Authorization always uses both raw files, independently of the operative config source.
+	config.transcriptEventText =
+		projectSettings !== undefined &&
+		resolveTranscriptEventText(projectVoice?.transcriptEventText, globalVoice?.transcriptEventText);
+	return { config, source, globalSettingsPath, projectSettingsPath };
 }
 
 const VALID_MODIFIERS = new Set(["ctrl", "shift", "alt", "meta", "cmd", "super"]);
@@ -384,9 +379,8 @@ export function loadGlobalToggleShortcut(options: ConfigPathOptions = {}): strin
 	const fallback = DEFAULT_CONFIG.toggleShortcut || "ctrl+shift+v";
 	try {
 		const globalSettingsPath = getGlobalSettingsPath(options);
-		const globalVoice = readJsonFile(globalSettingsPath)[SETTINGS_KEY];
-		if (globalVoice && typeof globalVoice === "object" && typeof (globalVoice as any).toggleShortcut === "string") {
-			const candidate = (globalVoice as any).toggleShortcut;
+		const candidate = readVoiceSettings(globalSettingsPath)?.voice?.toggleShortcut;
+		if (typeof candidate === "string") {
 			if (isValidShortcut(candidate)) return candidate;
 			process.stderr.write(
 				`[pi-voicekit] Warning: invalid toggleShortcut "${candidate}" in settings, using default "${fallback}"\n`
@@ -544,7 +538,7 @@ export function saveConfig(
 	if (existingVoice && typeof existingVoice === "object" && Object.hasOwn(existingVoice, "transcriptEventText")) {
 		serialized.transcriptEventText = (existingVoice as Record<string, unknown>).transcriptEventText;
 	}
-	// A config loaded from nowhere (no settings file carried a `voice` block) holds defaults, so
+	// A config with no operative settings (even with a privacy-only overlay) holds defaults, so
 	// writing it over a block that exists replaces the user's configuration with defaults.
 	// A file without a `voice` block is a first save and still goes through.
 	if (options.loadedSource === "default" && existingVoice && typeof existingVoice === "object") {

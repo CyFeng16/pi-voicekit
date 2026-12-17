@@ -260,13 +260,15 @@ describe("deliverOutcome — side effects", () => {
 
 describe("deliverOutcome — transcript publishing", () => {
 	test("final with a UI and a write publishes the cleaned, punctuated text and result once", () => {
-		const { deps, publishTranscript } = createDeps({
+		const { deps, insert, publishTranscript } = createDeps({
 			clean: (text: string) => text.replace(/嗯/g, ""),
 			punctuate: (text: string) => `${text}。`,
 		});
-		deliverOutcome({ kind: "final", text: "嗯你好" }, null, deps);
+		const expected = '第一行\n第二行 "quoted" 🎙️。';
+		deliverOutcome({ kind: "final", text: '嗯第一行\n第二行 "quoted" 🎙️' }, null, deps);
+		expect(insert).toHaveBeenCalledWith(expected);
 		expect(publishTranscript).toHaveBeenCalledTimes(1);
-		expect(publishTranscript).toHaveBeenCalledWith("你好。", { mode: "paste", written: 3 });
+		expect(publishTranscript).toHaveBeenCalledWith(expected, { mode: "paste", written: expected.length });
 	});
 
 	test("unconfirmed preview text is never published", () => {
@@ -291,9 +293,9 @@ describe("deliverOutcome — transcript publishing", () => {
 
 	test("the insert result is passed through: fallback publishes, zero writes do not", () => {
 		const fallback = createDeps({ insert: () => ({ mode: "fallback", written: 2 }) });
-		deliverOutcome({ kind: "final", text: "你好" }, null, fallback.deps);
+		deliverOutcome({ kind: "final", text: "你好世界" }, null, fallback.deps);
 		expect(fallback.publishTranscript).toHaveBeenCalledTimes(1);
-		expect(fallback.publishTranscript).toHaveBeenCalledWith("你好", { mode: "fallback", written: 2 });
+		expect(fallback.publishTranscript).toHaveBeenCalledWith("你好世界", { mode: "fallback", written: 2 });
 
 		const zero = createDeps({ insert: () => ({ mode: "paste", written: 0 }) });
 		deliverOutcome({ kind: "final", text: "你好" }, null, zero.deps);

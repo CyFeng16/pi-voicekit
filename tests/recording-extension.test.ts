@@ -12,7 +12,8 @@ import voiceExtension, { resetCaptureToolProbeCache, resetHostUiNotice } from ".
 async function extensionHarness(
 	previewEnabled = false,
 	uiOverrides: Record<string, unknown> = {},
-	voice: Record<string, unknown> = {}
+	voice: Record<string, unknown> = {},
+	projectSettings?: string
 ) {
 	const home = mkdtempSync(join(os.tmpdir(), "voice-recording-extension-"));
 	const previousAgent = process.env.PI_CODING_AGENT_DIR;
@@ -33,6 +34,10 @@ async function extensionHarness(
 			},
 		})
 	);
+	if (projectSettings !== undefined) {
+		mkdirSync(join(home, ".pi"));
+		writeFileSync(join(home, ".pi", "settings.json"), projectSettings);
+	}
 	const homeSpy = spyOn(os, "homedir").mockReturnValue(home);
 	const probes = spyOn(childProcess, "spawnSync").mockReturnValue({
 		status: 0,
@@ -443,9 +448,19 @@ test("a second real start while finalizing cancels the first before capture repl
 	}
 });
 
-for (const optIn of [false, true]) {
-	test(`final delivery publishes metadata${optIn ? " with opted-in text" : " without text"}`, async () => {
-		const h = await extensionHarness(false, {}, { transcriptEventText: optIn });
+for (const { name, optIn, projectSettings, withText } of [
+	{ name: "without opt-in", optIn: false, withText: false },
+	{ name: "with global opt-in", optIn: true, withText: true },
+	{
+		name: "with a project veto",
+		optIn: true,
+		projectSettings: '{"voice":{"transcriptEventText":false}}',
+		withText: false,
+	},
+	{ name: "with malformed project settings", optIn: true, projectSettings: '{"voice":', withText: false },
+]) {
+	test(`final delivery writes to the editor and respects transcript privacy ${name}`, async () => {
+		const h = await extensionHarness(false, {}, { transcriptEventText: optIn }, projectSettings);
 		try {
 			await h.run("dictate");
 			h.feed();
@@ -457,7 +472,8 @@ for (const optIn of [false, true]) {
 			const [{ channel, data }] = h.published;
 			expect(channel).toBe("voicekit:transcript");
 			expect(data).toMatchObject({ version: 1, kind: "final", mode: "paste", written: 5 });
-			if (optIn) expect((data as { text?: string }).text).toBe("final");
+			expect(h.writes).toEqual(["final"]);
+			if (withText) expect((data as { text?: string }).text).toBe("final");
 			else expect("text" in (data as Record<string, unknown>)).toBe(false);
 		} finally {
 			await h.dispose();

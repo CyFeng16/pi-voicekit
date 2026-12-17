@@ -481,12 +481,19 @@ other download, marked `preview only`; pressing Enter does not activate it.
 and no command) that controls whether the `voicekit:transcript` event carries the transcript
 text. It defaults to `false`, so events are metadata-only unless you explicitly opt in.
 
-It uses a dedicated resolution rule, not the project-wins rule used by the switches below:
+This field has its own authorization rule:
 
 - Only a raw global `true` authorizes text. A project value cannot enable it when the global
   value is absent, `false`, or non-boolean.
 - An explicit raw project `false` disables text even when the global value is `true`.
-- Any non-boolean value is ignored.
+- Non-boolean values are ignored. A missing project file leaves the global choice intact.
+  If the project file cannot be read or parsed, events stay metadata-only.
+
+To disable text in one project without changing dictation, use
+`{"voice": {"transcriptEventText": false}}` in its settings file. A project `voice` block
+containing only this field and an optional `scope` keeps the global model, language,
+onboarding state and save scope, or uses first-run defaults (global scope) if there is no
+global `voice` block. Any other key in the block restores normal project precedence.
 
 Even when enabled, `fallback` (partial-write) deliveries still omit `text`.
 
@@ -549,9 +556,8 @@ saved.
 
 ## For other extensions
 
-pi-voicekit publishes one event on Pi's shared `pi.events` bus when a confirmed final
-dictation has been delivered to the editor. The channel is `voicekit:transcript` and the
-payload has this shape:
+For each qualifying final dictation, pi-voicekit makes at most one attempt to publish
+`voicekit:transcript` on Pi's shared `pi.events` bus. The payload has this shape:
 
 ```ts
 export const TRANSCRIPT_EVENT_CHANNEL = "voicekit:transcript";
@@ -569,8 +575,7 @@ export interface TranscriptReadyEvent {
 The event is emitted only for a confirmed **final** delivery, after the editor write returns,
 when the session has a UI and at least one source character was written. Cancelled, stale,
 empty, no-UI and zero-write deliveries publish nothing; `unconfirmed` preview fallback text is
-never published. Each qualifying delivery gets at most one publish attempt — this is a
-best-effort notification, not a delivery guarantee.
+never published. This is a best-effort notification, not a delivery guarantee.
 
 | Field     | Meaning                                                                                                                                                                                                    |
 | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -579,7 +584,7 @@ best-effort notification, not a delivery guarantee.
 | `mode`    | How the sink delivered the text: `"paste"` (full insert), `"remainder"` (completed the remaining text), or `"fallback"` (partial editor write). `"no-ui"` is never published.                              |
 | `written` | Lower bound on delivered source characters, from the sink result; never an exact count or a retry offset.                                                                                                  |
 | `at`      | Epoch milliseconds when the event was built.                                                                                                                                                               |
-| `text`    | Omitted by default; present when global `voice.transcriptEventText` is on **and** `mode !== "fallback"`. `fallback` omits it; otherwise the exact cleaned, punctuated transcript passed to the editor.     |
+| `text`    | Exact cleaned, punctuated text passed to the editor. Omitted unless globally enabled, not disabled by the project (see [authorization](#transcript-event)), and `mode !== "fallback"`.                        |
 
 Consumer notes:
 
@@ -662,8 +667,8 @@ repository. After a model is on disk, dictation and speech work with the network
 - `/voice history` keeps this session's transcripts in memory only.
 - `pi.events` is a shared in-process bus: every extension loaded in the Pi process can
   subscribe to `voicekit:transcript`. The default payload is metadata only; the full
-  transcript text is included only when the global `voice.transcriptEventText` opt-in is on
-  and the delivery completed (`mode !== "fallback"`). A subscriber can store or forward
+  transcript text requires [effective authorization](#transcript-event) (global opt-in and
+  no project veto) and a complete write (`mode !== "fallback"`). A subscriber can store or forward
   `text`, so enable the opt-in only when you trust every extension loaded in that process.
 - `PI_VOICE_DEBUG=1` appends diagnostics — including a 100-character transcript preview —
   to `$TMPDIR/pi-voice-debug.log`. It is off unless you set it.

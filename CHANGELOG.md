@@ -10,12 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - **Other extensions can react to finished dictations through the `voicekit:transcript` event.**
-  pi-voicekit publishes one event per confirmed `final` delivery on Pi's shared `pi.events` bus,
-  after the editor write and only when a UI session wrote at least one character. The payload is
-  metadata-first (`version: 1`, `kind: "final"`, `mode`, `written`, `at`); the cleaned transcript
-  text is included only when the `settings.json`-only `voice.transcriptEventText` opt-in is enabled
-  (default off) and the delivery was complete (`mode !== "fallback"`). Global `true` authorizes the
-  text, a project `false` can disable it, and a project value cannot enable it; manual settings
+  pi-voicekit makes at most one publish attempt per confirmed `final` delivery on Pi's shared
+  `pi.events` bus, after a UI session writes at least one character to the editor. The payload
+  defaults to metadata (`version: 1`, `kind: "final"`, `mode`, `written`, `at`). It includes the
+  cleaned transcript only for complete writes (`mode !== "fallback"`) when the global
+  `voice.transcriptEventText` opt-in is on and the project has not disabled it. A project cannot
+  opt in; unreadable or malformed project settings block text sharing. Manual `settings.json`
   changes take effect on `/reload` or the next session. See
   [README](README.md#for-other-extensions) for the contract and privacy notes
   ([#13](https://github.com/CyFeng16/pi-voicekit/issues/13)).

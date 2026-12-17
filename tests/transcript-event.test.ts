@@ -91,6 +91,31 @@ describe("createTranscriptPublisher", () => {
 		expect(failures).toEqual(["transcript event publish failed", "transcript event publish failed"]);
 	});
 
+	test("no-ui never emits and reports one fixed diagnostic without throwing", () => {
+		const emit = mock(() => {});
+		const onFailure = mock((_message: string) => {});
+		const publish = createTranscriptPublisher({ emit, includeText: () => true, now: () => 1, onFailure });
+		expect(() => publish("secret text", { mode: "no-ui", written: 0 })).not.toThrow();
+		expect(emit).not.toHaveBeenCalled();
+		expect(onFailure.mock.calls).toEqual([["transcript event publish failed"]]);
+	});
+
+	test("a throwing diagnostic cannot escape or trigger a second report", () => {
+		for (const emit of [
+			undefined,
+			() => {
+				throw new Error("bus failed");
+			},
+		]) {
+			const onFailure = mock((_message: string) => {
+				throw new Error("diagnostic failed");
+			});
+			const publish = createTranscriptPublisher({ emit, includeText: () => true, now: () => 1, onFailure });
+			expect(() => publish("secret text", { mode: "paste", written: 11 })).not.toThrow();
+			expect(onFailure.mock.calls).toEqual([["transcript event publish failed"]]);
+		}
+	});
+
 	test("publisher instances keep independent config and emit state", () => {
 		const emittedA: unknown[] = [];
 		const emittedB: unknown[] = [];

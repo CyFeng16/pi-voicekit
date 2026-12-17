@@ -50,13 +50,17 @@ export function buildTranscriptEvent(input: TranscriptEventInput): TranscriptRea
 }
 
 export function createTranscriptPublisher(deps: TranscriptPublisherDeps): TranscriptPublisher {
-	return (text, result) => {
-		const { emit } = deps;
-		if (!emit) {
-			deps.onFailure(PUBLISH_FAILED_MESSAGE);
-			return;
-		}
+	const reportFailure = () => {
 		try {
+			deps.onFailure(PUBLISH_FAILED_MESSAGE);
+		} catch {
+			// Diagnostics are best-effort too. Never log the error or payload.
+		}
+	};
+	return (text, result) => {
+		try {
+			const { emit } = deps;
+			if (!emit) return reportFailure();
 			const event = buildTranscriptEvent({
 				text,
 				result,
@@ -65,7 +69,7 @@ export function createTranscriptPublisher(deps: TranscriptPublisherDeps): Transc
 			});
 			emit(TRANSCRIPT_EVENT_CHANNEL, event);
 		} catch {
-			deps.onFailure(PUBLISH_FAILED_MESSAGE);
+			reportFailure();
 		}
 	};
 }
