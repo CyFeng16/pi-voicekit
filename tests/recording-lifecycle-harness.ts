@@ -6,6 +6,7 @@ import {
 	type RecordingLifecycleDeps,
 } from "../extensions/voice/recording-lifecycle";
 import { createRecordingController } from "../extensions/voice/recording-controller";
+import type { SinkResult } from "../extensions/voice/editor-sink";
 import { createRecordingPresenter } from "../extensions/voice/recording-presenter";
 import { createRecordingOwner, resolvePreviewModelDir } from "../extensions/voice/preview-entrypoint";
 import { createPreviewClient, type PreviewClient } from "../extensions/voice/preview-worker-client";
@@ -25,7 +26,8 @@ export function lifecycleHarness(
 	const events: string[] = [],
 		writes: string[] = [],
 		history: string[] = [],
-		notices: string[] = [];
+		notices: string[] = [],
+		published: Array<{ text: string; result: SinkResult }> = [];
 	const workers: EventEmitter[] = [];
 	let flushes = 0;
 	const process = Object.assign(new EventEmitter(), {
@@ -159,6 +161,10 @@ export function lifecycleHarness(
 		addToHistory: (text) => {
 			history.push(text);
 		},
+		publishTranscript: (text, result) => {
+			events.push("publish");
+			published.push({ text, result });
+		},
 		finishPreview: retirement.finishPreview,
 		detectAudioCaptureTool: () => {
 			events.push("capture-detect");
@@ -190,6 +196,7 @@ export function lifecycleHarness(
 		writes,
 		history,
 		notices,
+		published,
 		workers,
 		process,
 		deps,

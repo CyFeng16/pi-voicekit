@@ -166,6 +166,25 @@ for (const failed of [false, true]) {
 	});
 }
 
+for (const failed of [false, true]) {
+	test(`final delivery publishes once after insert; unconfirmed publishes nothing (${failed ? "unconfirmed" : "final"})`, async () => {
+		const h = lifecycleHarness({ failed });
+		try {
+			await h.lifecycle.startRecording();
+			h.feed();
+			h.partial("preview");
+			await h.lifecycle.stopVoiceRecording();
+			expect(h.published).toHaveLength(failed ? 0 : 1);
+			if (!failed) {
+				expect(h.published[0]).toEqual({ text: "final", result: { mode: "paste", written: 5 } });
+				expect(h.events.filter((e) => e === "insert" || e === "publish")).toEqual(["insert", "publish"]);
+			}
+		} finally {
+			h.dispose();
+		}
+	});
+}
+
 test("an unexpected capture close takes the error path, not unconfirmed", async () => {
 	const h = lifecycleHarness();
 	try {

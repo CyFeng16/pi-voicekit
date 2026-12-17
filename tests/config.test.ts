@@ -1883,3 +1883,151 @@ describe("maxRecordingSeconds (recording budget)", () => {
 		expect(loadConfigWithSource(cwd, { agentDir }).config.maxRecordingSeconds).toBe(120);
 	});
 });
+
+describe("transcriptEventText opt-in", () => {
+	test("defaults to false when no settings exist", () => {
+		const cwd = makeTempDir();
+		expect(loadConfigWithSource(cwd, { agentDir: path.join(cwd, "agent-home") }).config.transcriptEventText).toBe(
+			false
+		);
+	});
+
+	test("a missing project file leaves the global opt-in in effect", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		writeSettings(agentDir, "settings.json", { transcriptEventText: true });
+		expect(loadConfigWithSource(cwd, { agentDir }).config.transcriptEventText).toBe(true);
+	});
+
+	for (const failure of ["malformed", "unreadable"] as const) {
+		test(`${failure} project settings block text but keep global dictation settings`, () => {
+			const cwd = makeTempDir();
+			const agentDir = path.join(cwd, "agent-home");
+			writeSettings(agentDir, "settings.json", { localModel: "whisper-small", transcriptEventText: true });
+			const file = getProjectSettingsPath(cwd);
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			if (failure === "malformed") fs.writeFileSync(file, '{"voice":{"transcriptEventText":false}');
+			else fs.mkdirSync(file); // A directory fails to read even when running as root.
+
+			const { config, source } = loadConfigWithSource(cwd, { agentDir });
+			expect(config.transcriptEventText).toBe(false);
+			expect(config.localModel).toBe("whisper-small");
+			expect(source).toBe("global");
+		});
+	}
+
+	test("a malformed global file cannot authorize project text sharing", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		fs.mkdirSync(agentDir);
+		fs.writeFileSync(getGlobalSettingsPath({ agentDir }), '{"voice":');
+		writeSettings(cwd, ".pi/settings.json", { transcriptEventText: true });
+		expect(loadConfigWithSource(cwd, { agentDir }).config.transcriptEventText).toBe(false);
+	});
+
+	test("global true is inherited by a project block that omits the field", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		writeSettings(agentDir, "settings.json", { transcriptEventText: true });
+		writeSettings(cwd, ".pi/settings.json", { onboarding: { completed: true } });
+		expect(loadConfigWithSource(cwd, { agentDir }).config.transcriptEventText).toBe(true);
+	});
+
+	test("a privacy-only project veto keeps global dictation settings and the global save target", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		writeSettings(agentDir, "settings.json", {
+			localModel: "whisper-small",
+			language: "en",
+			onboarding: { completed: true },
+			transcriptEventText: true,
+		});
+		for (const scope of [undefined, "project"]) {
+			writeSettings(cwd, ".pi/settings.json", { scope, transcriptEventText: false });
+			const { config, source } = loadConfigWithSource(cwd, { agentDir });
+			expect(config.transcriptEventText).toBe(false);
+			expect(config.localModel).toBe("whisper-small");
+			expect(config.language).toBe("en");
+			expect(config.onboarding.completed).toBe(true);
+			expect(source).toBe("global");
+			expect(config.scope).toBe("global");
+			const saved = saveConfig(config, config.scope, cwd, { agentDir, loadedSource: source });
+			expect(saved).toBe(getGlobalSettingsPath({ agentDir }));
+			expect(JSON.parse(fs.readFileSync(saved, "utf8")).voice.transcriptEventText).toBe(true);
+		}
+	});
+
+	test("a privacy-only project without global settings uses safe first-run defaults", () => {
+		const cwd = makeTempDir();
+		writeSettings(cwd, ".pi/settings.json", { transcriptEventText: true });
+		const { config, source } = loadConfigWithSource(cwd, { agentDir: path.join(cwd, "agent-home") });
+		expect(source).toBe("default");
+		expect(config).toEqual(DEFAULT_CONFIG);
+		expect(needsOnboarding(config, source)).toBe(true);
+	});
+
+	test("an operational project field still selects project settings, not a global merge", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		writeSettings(agentDir, "settings.json", { localModel: "whisper-small", transcriptEventText: true });
+		writeSettings(cwd, ".pi/settings.json", { language: "en", transcriptEventText: false });
+		const { config, source } = loadConfigWithSource(cwd, { agentDir });
+		expect(source).toBe("project");
+		expect(config.scope).toBe("project");
+		expect(config.language).toBe("en");
+		expect(config.localModel).toBeUndefined();
+		expect(config.transcriptEventText).toBe(false);
+	});
+
+	test("project true cannot enable when global is absent, false, or non-boolean", () => {
+		for (const globalValue of [undefined, false, "true", 1] as const) {
+			const cwd = makeTempDir();
+			const agentDir = path.join(cwd, "agent-home");
+			if (globalValue !== undefined) writeSettings(agentDir, "settings.json", { transcriptEventText: globalValue });
+			writeSettings(cwd, ".pi/settings.json", { transcriptEventText: true });
+			expect(loadConfigWithSource(cwd, { agentDir }).config.transcriptEventText).toBe(false);
+		}
+	});
+
+	test("non-boolean project values are ignored when global is true", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		writeSettings(agentDir, "settings.json", { transcriptEventText: true });
+		writeSettings(cwd, ".pi/settings.json", { transcriptEventText: "false" });
+		expect(loadConfigWithSource(cwd, { agentDir }).config.transcriptEventText).toBe(true);
+	});
+
+	test("saveConfig never adds transcriptEventText and preserves existing disk values", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		const createdPath = saveConfig({ ...DEFAULT_CONFIG, scope: "global", transcriptEventText: true }, "global", cwd, {
+			agentDir,
+		});
+		const created = JSON.parse(fs.readFileSync(createdPath, "utf8")) as { voice: Record<string, unknown> };
+		expect(Object.hasOwn(created.voice, "transcriptEventText")).toBe(false);
+
+		for (const raw of [false, true, "true"] as const) {
+			writeSettings(agentDir, "settings.json", { transcriptEventText: raw });
+			const globalSavedPath = saveConfig(
+				{ ...DEFAULT_CONFIG, scope: "global", transcriptEventText: !raw },
+				"global",
+				cwd,
+				{ agentDir }
+			);
+			expect(JSON.parse(fs.readFileSync(globalSavedPath, "utf8")).voice.transcriptEventText).toBe(raw);
+		}
+
+		writeSettings(cwd, ".pi/settings.json", { transcriptEventText: false });
+		const projectSavedPath = saveConfig(
+			{ ...DEFAULT_CONFIG, scope: "project", transcriptEventText: true },
+			"project",
+			cwd,
+			{ agentDir }
+		);
+		const projectSaved = JSON.parse(fs.readFileSync(projectSavedPath, "utf8")) as {
+			voice: Record<string, unknown>;
+		};
+		expect(projectSaved.voice.transcriptEventText).toBe(false);
+		expect(VOICE_CONFIG_VERSION).toBe(6);
+	});
+});
