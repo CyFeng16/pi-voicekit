@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-17
+
 ### Added
 
 - **Other extensions can react to finished dictations through the `voicekit:transcript` event.**
@@ -1608,7 +1610,8 @@ single source of truth per row.
 - VAD pre-filtering
 - Pompom/Lumo creature companion (now separate package)
 
-[Unreleased]: https://github.com/CyFeng16/pi-voicekit/compare/v0.6.8...HEAD
+[Unreleased]: https://github.com/CyFeng16/pi-voicekit/compare/v0.7.0...HEAD
+[0.7.0]: https://github.com/CyFeng16/pi-voicekit/compare/v0.6.8...v0.7.0
 [0.6.8]: https://github.com/CyFeng16/pi-voicekit/compare/v0.6.7...v0.6.8
 [0.6.7]: https://github.com/CyFeng16/pi-voicekit/compare/v0.6.6...v0.6.7
 [0.6.6]: https://github.com/CyFeng16/pi-voicekit/compare/v0.6.5...v0.6.6
