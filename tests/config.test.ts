@@ -1883,3 +1883,81 @@ describe("maxRecordingSeconds (recording budget)", () => {
 		expect(loadConfigWithSource(cwd, { agentDir }).config.maxRecordingSeconds).toBe(120);
 	});
 });
+
+describe("transcriptEventText opt-in", () => {
+	test("defaults to false when no settings exist", () => {
+		const cwd = makeTempDir();
+		expect(loadConfigWithSource(cwd, { agentDir: path.join(cwd, "agent-home") }).config.transcriptEventText).toBe(
+			false
+		);
+	});
+
+	test("global true is inherited by a project block that omits the field", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		writeSettings(agentDir, "settings.json", { transcriptEventText: true });
+		writeSettings(cwd, ".pi/settings.json", { onboarding: { completed: true } });
+		expect(loadConfigWithSource(cwd, { agentDir }).config.transcriptEventText).toBe(true);
+	});
+
+	test("project false disables a global true", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		writeSettings(agentDir, "settings.json", { transcriptEventText: true });
+		writeSettings(cwd, ".pi/settings.json", { transcriptEventText: false });
+		expect(loadConfigWithSource(cwd, { agentDir }).config.transcriptEventText).toBe(false);
+	});
+
+	test("project true cannot enable when global is absent, false, or non-boolean", () => {
+		for (const globalValue of [undefined, false, "true", 1] as const) {
+			const cwd = makeTempDir();
+			const agentDir = path.join(cwd, "agent-home");
+			if (globalValue !== undefined) writeSettings(agentDir, "settings.json", { transcriptEventText: globalValue });
+			writeSettings(cwd, ".pi/settings.json", { transcriptEventText: true });
+			expect(loadConfigWithSource(cwd, { agentDir }).config.transcriptEventText).toBe(false);
+		}
+	});
+
+	test("non-boolean project values are ignored when global is true", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		writeSettings(agentDir, "settings.json", { transcriptEventText: true });
+		writeSettings(cwd, ".pi/settings.json", { transcriptEventText: "false" });
+		expect(loadConfigWithSource(cwd, { agentDir }).config.transcriptEventText).toBe(true);
+	});
+
+	test("saveConfig never adds transcriptEventText and preserves existing disk values", () => {
+		const cwd = makeTempDir();
+		const agentDir = path.join(cwd, "agent-home");
+		const createdPath = saveConfig({ ...DEFAULT_CONFIG, scope: "global", transcriptEventText: true }, "global", cwd, {
+			agentDir,
+		});
+		const created = JSON.parse(fs.readFileSync(createdPath, "utf8")) as { voice: Record<string, unknown> };
+		expect(Object.hasOwn(created.voice, "transcriptEventText")).toBe(false);
+
+		writeSettings(agentDir, "settings.json", { transcriptEventText: false });
+		const globalSavedPath = saveConfig(
+			{ ...DEFAULT_CONFIG, scope: "global", transcriptEventText: true },
+			"global",
+			cwd,
+			{ agentDir }
+		);
+		const globalSaved = JSON.parse(fs.readFileSync(globalSavedPath, "utf8")) as {
+			voice: Record<string, unknown>;
+		};
+		expect(globalSaved.voice.transcriptEventText).toBe(false);
+
+		writeSettings(cwd, ".pi/settings.json", { transcriptEventText: false });
+		const projectSavedPath = saveConfig(
+			{ ...DEFAULT_CONFIG, scope: "project", transcriptEventText: true },
+			"project",
+			cwd,
+			{ agentDir }
+		);
+		const projectSaved = JSON.parse(fs.readFileSync(projectSavedPath, "utf8")) as {
+			voice: Record<string, unknown>;
+		};
+		expect(projectSaved.voice.transcriptEventText).toBe(false);
+		expect(VOICE_CONFIG_VERSION).toBe(6);
+	});
+});

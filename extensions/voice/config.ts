@@ -52,6 +52,13 @@ export interface VoiceConfig {
 	 */
 	numeralNormalizationEnabled?: boolean;
 	/**
+	 * settings.json-only opt-in for including the full transcript text in the
+	 * `voicekit:transcript` event: global `true` authorizes, project `false` disables,
+	 * and a project value cannot enable it when global is absent, false, or non-boolean.
+	 * Full text is only attached to complete deliveries.
+	 */
+	transcriptEventText?: boolean;
+	/**
 	 * Set once the one-time post-upgrade notice about the removed LLM polish pass has
 	 * been shown (spec §4.6). Global-only — it describes this machine, not the
 	 * repository, and it is written field by field so a project block cannot carry it.
@@ -153,6 +160,7 @@ export const DEFAULT_CONFIG: VoiceConfig = {
 	punctuationEnabled: PUNCTUATION_ENABLED_DEFAULT,
 	fillerRemovalEnabled: CLEANUP_ENABLED_DEFAULT,
 	numeralNormalizationEnabled: CLEANUP_ENABLED_DEFAULT,
+	transcriptEventText: false,
 	punctuationNoticeShown: false,
 	toggleShortcut: "ctrl+shift+v",
 	maxRecordingSeconds: 120,
@@ -222,6 +230,11 @@ function resolveSwitch(projectValue: unknown, globalValue: unknown, fallback: bo
 	return fallback;
 }
 
+function resolveTranscriptEventText(projectValue: unknown, globalValue: unknown): boolean {
+	if (globalValue !== true) return false;
+	return projectValue !== false;
+}
+
 function migrateConfig(rawVoice: any, source: VoiceConfigSource, globalVoice?: unknown): VoiceConfig {
 	if (!rawVoice || typeof rawVoice !== "object") {
 		return structuredClone(DEFAULT_CONFIG);
@@ -234,6 +247,7 @@ function migrateConfig(rawVoice: any, source: VoiceConfigSource, globalVoice?: u
 	const globalOnly = (key: string): unknown => (source === "project" ? globalRaw[key] : rawVoice[key]);
 	const asBoolean = (value: unknown, fallbackValue: boolean): boolean =>
 		typeof value === "boolean" ? value : fallbackValue;
+	const globalTranscriptEventText = globalOnly("transcriptEventText");
 
 	// Legacy files may carry the raw `backend`+`model` keys — they are not typed fields any more,
 	// but treating the pair as a completed setup keeps their owners out of the setup wizard.
@@ -265,6 +279,7 @@ function migrateConfig(rawVoice: any, source: VoiceConfigSource, globalVoice?: u
 			globalRaw.numeralNormalizationEnabled,
 			CLEANUP_ENABLED_DEFAULT
 		),
+		transcriptEventText: resolveTranscriptEventText(rawVoice.transcriptEventText, globalTranscriptEventText),
 		// Global-only: it describes this machine, not the repository, so a cloned
 		// project file cannot silence the one-time upgrade notice.
 		punctuationNoticeShown: asBoolean(globalOnly("punctuationNoticeShown"), false),
@@ -523,6 +538,12 @@ export function saveConfig(
 	const settings = read.settings;
 	const serialized: Record<string, unknown> = { ...serializeConfig(config, scope) };
 	const existingVoice = settings[SETTINGS_KEY];
+	// The transcript-text opt-in is settings.json-only: a save never writes it from memory, but
+	// preserves this file's own raw member when one is present.
+	delete serialized.transcriptEventText;
+	if (existingVoice && typeof existingVoice === "object" && Object.hasOwn(existingVoice, "transcriptEventText")) {
+		serialized.transcriptEventText = (existingVoice as Record<string, unknown>).transcriptEventText;
+	}
 	// A config loaded from nowhere (no settings file carried a `voice` block) holds defaults, so
 	// writing it over a block that exists replaces the user's configuration with defaults.
 	// A file without a `voice` block is a first save and still goes through.
